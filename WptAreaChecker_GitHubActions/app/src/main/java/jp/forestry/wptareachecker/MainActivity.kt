@@ -4,7 +4,6 @@ import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
-import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.net.Uri
@@ -29,7 +28,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
@@ -58,6 +56,7 @@ class MainActivity : ComponentActivity() {
 fun WptAreaScreen() {
     val context = LocalContext.current
     var fileName by remember { mutableStateOf("未選択") }
+    var sortMode by remember { mutableStateOf(SortMode.NAME_NATURAL) }
     var points by remember { mutableStateOf<List<WptPoint>>(emptyList()) }
     val result = remember(points) { GeoUtils.calculate(points) }
 
@@ -68,7 +67,7 @@ fun WptAreaScreen() {
             try {
                 fileName = queryDisplayName(context, uri) ?: "survey_wpt.gpx"
                 context.contentResolver.openInputStream(uri)?.use { stream ->
-                    points = GeoUtils.parseGpx(stream, excludeLastTwo = true)
+                    points = GeoUtils.parseGpx(stream, excludeLastTwo = true, sortMode = sortMode)
                 }
                 Toast.makeText(context, "読み込み完了: ${points.size}点", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
@@ -91,12 +90,7 @@ fun WptAreaScreen() {
                 Text("GPX読込")
             }
             OutlinedButton(
-                onClick = {
-                    val total = points.size
-                    points = points.mapIndexed { idx, p ->
-                        p.copy(excluded = (total >= 5 && idx >= total - 2))
-                    }
-                },
+                onClick = { points = GeoUtils.applyTailExclusion(points) },
                 enabled = points.size >= 5
             ) {
                 Text("末尾2点除外")
@@ -118,11 +112,46 @@ fun WptAreaScreen() {
         }
 
         Spacer(modifier = Modifier.height(6.dp))
-        Text("ファイル: $fileName", fontSize = 12.sp, color = Color(0xFF555555))
+
+        // Sort Mode Row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "ファイル: $fileName",
+                fontSize = 12.sp,
+                color = Color(0xFF555555),
+                modifier = Modifier.weight(1f)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(
+                    selected = sortMode == SortMode.NAME_NATURAL,
+                    onClick = {
+                        sortMode = SortMode.NAME_NATURAL
+                        if (points.isNotEmpty()) {
+                            points = GeoUtils.applySort(points, SortMode.NAME_NATURAL)
+                        }
+                    },
+                    label = { Text("点名順", fontSize = 11.sp) }
+                )
+                FilterChip(
+                    selected = sortMode == SortMode.GPX_ORDER,
+                    onClick = {
+                        sortMode = SortMode.GPX_ORDER
+                        if (points.isNotEmpty()) {
+                            points = GeoUtils.applySort(points, SortMode.GPX_ORDER)
+                        }
+                    },
+                    label = { Text("GPX順", fontSize = 11.sp) }
+                )
+            }
+        }
 
         // Summary Card
         Card(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
             shape = RoundedCornerShape(10.dp),
             colors = CardDefaults.cardColors(containerColor = Color.White)
         ) {
@@ -149,8 +178,17 @@ fun WptAreaScreen() {
                         )
                     }
                 }
+                if (result.duplicateNames.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "重複点名あり（古い方を自動除外）: ${result.duplicateNames.joinToString(", ")}",
+                        fontSize = 12.sp,
+                        color = Color(0xFFB91C1C),
+                        fontWeight = FontWeight.Medium
+                    )
+                }
                 if (result.closingDiffsM.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
                     val diffText = result.closingDiffsM.joinToString(" / ") { (n, d) ->
                         "$n: ${String.format(Locale.JAPAN, "%.2f", d)}m"
                     }
@@ -180,10 +218,14 @@ fun WptAreaScreen() {
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Point Toggle List
-        Text("測点一覧（タップで除外切替 / 有効 ${result.activeCount} 点）", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        // Point Toggle & Reorder List
+        Text(
+            "測点一覧（タップで除外切替 / ↑↓で順番調整 / 有効 ${result.activeCount} 点）",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold
+        )
         LazyColumn(
-            modifier = Modifier.fillMaxWidth().height(170.dp).background(Color.White, RoundedCornerShape(8.dp))
+            modifier = Modifier.fillMaxWidth().height(180.dp).background(Color.White, RoundedCornerShape(8.dp))
         ) {
             itemsIndexed(points) { idx, pt ->
                 Row(
@@ -194,7 +236,7 @@ fun WptAreaScreen() {
                                 this[idx] = pt.copy(excluded = !pt.excluded)
                             }
                         }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Checkbox(
@@ -206,16 +248,48 @@ fun WptAreaScreen() {
                         }
                     )
                     Text(
-                        text = "${pt.index}. ${pt.name}",
+                        text = "${pt.index}. ${pt.name} (元${pt.originalOrder})",
                         modifier = Modifier.weight(1f),
+                        fontSize = 13.sp,
                         color = if (pt.excluded) Color(0xFF999999) else Color.Black,
                         fontWeight = if (pt.excluded) FontWeight.Normal else FontWeight.Medium
                     )
-                    if (pt.excluded) {
-                        Text("除外", fontSize = 11.sp, color = Color(0xFFD97706))
+                    if (pt.isDuplicateName) {
+                        Text("重複 ", fontSize = 11.sp, color = Color(0xFFB91C1C))
                     }
+                    if (pt.excluded) {
+                        Text("除外 ", fontSize = 11.sp, color = Color(0xFFD97706))
+                    }
+                    Text(
+                        text = "↑",
+                        modifier = Modifier
+                            .clickable(enabled = idx > 0) {
+                                val list = points.toMutableList()
+                                val tmp = list[idx - 1]
+                                list[idx - 1] = list[idx]
+                                list[idx] = tmp
+                                points = list.mapIndexed { i, p -> p.copy(index = i + 1) }
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        color = if (idx > 0) Color(0xFF1B4332) else Color(0xFFCCCCCC),
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "↓",
+                        modifier = Modifier
+                            .clickable(enabled = idx < points.lastIndex) {
+                                val list = points.toMutableList()
+                                val tmp = list[idx + 1]
+                                list[idx + 1] = list[idx]
+                                list[idx] = tmp
+                                points = list.mapIndexed { i, p -> p.copy(index = i + 1) }
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        color = if (idx < points.lastIndex) Color(0xFF1B4332) else Color(0xFFCCCCCC),
+                        fontWeight = FontWeight.Bold
+                    )
                 }
-                Divider(color = Color(0xFFEEEEEE))
+                HorizontalDivider(color = Color(0xFFEEEEEE))
             }
         }
     }
@@ -224,8 +298,8 @@ fun WptAreaScreen() {
 @Composable
 fun PolygonPreview(points: List<WptPoint>, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
-        val xs = points.map { it.y } // East -> screen X
-        val ys = points.map { it.x } // North -> screen -Y
+        val xs = points.map { it.y }
+        val ys = points.map { it.x }
         val minX = xs.minOrNull() ?: return@Canvas
         val maxX = xs.maxOrNull() ?: return@Canvas
         val minY = ys.minOrNull() ?: return@Canvas
