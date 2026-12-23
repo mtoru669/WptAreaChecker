@@ -42,6 +42,7 @@ import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -221,6 +222,7 @@ fun WptAreaScreen() {
                 } else {
                     PolygonPreview(
                         points = points,
+                        zoomScale = scale,
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(12.dp)
@@ -278,17 +280,17 @@ fun WptAreaScreen() {
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "${pt.index}. ${pt.name}",
+                            text = "${pt.index}.${pt.name}",
                             fontSize = 13.sp,
                             color = if (pt.excluded) Color(0xFF999999) else Color.Black,
                             fontWeight = if (pt.excluded) FontWeight.Normal else FontWeight.SemiBold
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             val fixColor = when {
-                                pt.fixType.contains("DGPS", ignoreCase = true) -> Color(0xFFB91C1C)
+                                pt.fixType.contains("DGPS", ignoreCase = true) -> Color(0xFF1B4332)
+                                pt.fixType.contains("3D", ignoreCase = true) -> Color(0xFFB91C1C)
                                 pt.fixType.contains("FLOAT", ignoreCase = true) -> Color(0xFFD97706)
                                 pt.fixType.contains("FIX", ignoreCase = true) -> Color(0xFF1B4332)
-                                pt.fixType.contains("3D", ignoreCase = true) -> Color(0xFF1B4332)
                                 else -> Color(0xFF888888)
                             }
                             Text(
@@ -346,7 +348,7 @@ fun WptAreaScreen() {
 }
 
 @Composable
-fun PolygonPreview(points: List<WptPoint>, modifier: Modifier = Modifier) {
+fun PolygonPreview(points: List<WptPoint>, zoomScale: Float = 1f, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val xs = points.map { it.y }
         val ys = points.map { it.x }
@@ -360,16 +362,23 @@ fun PolygonPreview(points: List<WptPoint>, modifier: Modifier = Modifier) {
         val pad = 36f
         val drawW = max(1f, size.width - pad * 2)
         val drawH = max(1f, size.height - pad * 2)
-        val scale = min(drawW / spanX.toFloat(), drawH / spanY.toFloat())
+        val baseScale = min(drawW / spanX.toFloat(), drawH / spanY.toFloat())
 
-        val offsetX = (size.width - spanX.toFloat() * scale) / 2f
-        val offsetY = (size.height - spanY.toFloat() * scale) / 2f
+        val offsetX = (size.width - spanX.toFloat() * baseScale) / 2f
+        val offsetY = (size.height - spanY.toFloat() * baseScale) / 2f
 
         fun toScreen(pt: WptPoint): Offset {
-            val sx = offsetX + (pt.y - minX).toFloat() * scale
-            val sy = size.height - (offsetY + (pt.x - minY).toFloat() * scale)
+            val sx = offsetX + (pt.y - minX).toFloat() * baseScale
+            val sy = size.height - (offsetY + (pt.x - minY).toFloat() * baseScale)
             return Offset(sx, sy)
         }
+
+        val invZoom = if (zoomScale > 1f) (1f / zoomScale).pow(0.75f) else 1f
+        val strokeWidth = 5f * invZoom
+        val pointRadius = 8f * invZoom
+        val crossHalf = 10f * invZoom
+        val labelOffsetX = (10f * invZoom).coerceAtLeast(3f)
+        val labelOffsetY = (8f * invZoom).coerceAtLeast(3f)
 
         val active = points.filter { !it.excluded }
         val drawTargets = if (active.size >= 3) active else points
@@ -386,29 +395,29 @@ fun PolygonPreview(points: List<WptPoint>, modifier: Modifier = Modifier) {
             if (drawTargets.size >= 3) {
                 drawPath(path = path, color = Color(0x332E6F40))
             }
-            drawPath(path = path, color = Color(0xFF1B4332), style = Stroke(width = 5f))
+            drawPath(path = path, color = Color(0xFF1B4332), style = Stroke(width = strokeWidth))
         }
 
         val textPaint = Paint().apply {
             color = AndroidColor.BLACK
-            textSize = 28f
+            textSize = (28f * invZoom).coerceAtLeast(10f)
             isAntiAlias = true
         }
         val exTextPaint = Paint().apply {
             color = AndroidColor.rgb(217, 119, 6)
-            textSize = 26f
+            textSize = (26f * invZoom).coerceAtLeast(10f)
             isAntiAlias = true
         }
 
         points.forEach { pt ->
             val pos = toScreen(pt)
             if (pt.excluded) {
-                drawLine(Color(0xFFD97706), Offset(pos.x - 10f, pos.y - 10f), Offset(pos.x + 10f, pos.y + 10f), strokeWidth = 4f)
-                drawLine(Color(0xFFD97706), Offset(pos.x - 10f, pos.y + 10f), Offset(pos.x + 10f, pos.y - 10f), strokeWidth = 4f)
-                drawContext.canvas.nativeCanvas.drawText("${pt.name}(除)", pos.x + 12f, pos.y - 8f, exTextPaint)
+                drawLine(Color(0xFFD97706), Offset(pos.x - crossHalf, pos.y - crossHalf), Offset(pos.x + crossHalf, pos.y + crossHalf), strokeWidth = 4f * invZoom)
+                drawLine(Color(0xFFD97706), Offset(pos.x - crossHalf, pos.y + crossHalf), Offset(pos.x + crossHalf, pos.y - crossHalf), strokeWidth = 4f * invZoom)
+                drawContext.canvas.nativeCanvas.drawText("${pt.name}(除)", pos.x + labelOffsetX + 2f * invZoom, pos.y - labelOffsetY, exTextPaint)
             } else {
-                drawCircle(color = Color(0xFF1B4332), radius = 8f, center = pos)
-                drawContext.canvas.nativeCanvas.drawText(pt.name, pos.x + 10f, pos.y - 8f, textPaint)
+                drawCircle(color = Color(0xFF1B4332), radius = pointRadius, center = pos)
+                drawContext.canvas.nativeCanvas.drawText(pt.name, pos.x + labelOffsetX, pos.y - labelOffsetY, textPaint)
             }
         }
     }
@@ -491,37 +500,4 @@ private fun saveDiagramPng(context: android.content.Context, sourceName: String,
             }
 
             val ptPaint = Paint().apply { color = AndroidColor.rgb(27, 67, 50); isAntiAlias = true }
-            val exPaint = Paint().apply { color = AndroidColor.rgb(217, 119, 6); strokeWidth = 5f; isAntiAlias = true }
-            val lblPaint = Paint().apply { color = AndroidColor.BLACK; textSize = 24f; isAntiAlias = true }
-
-            pts.forEach { pt ->
-                val x = px(pt)
-                val y = py(pt)
-                if (pt.excluded) {
-                    canvas.drawLine(x - 10f, y - 10f, x + 10f, y + 10f, exPaint)
-                    canvas.drawLine(x - 10f, y + 10f, x + 10f, y - 10f, exPaint)
-                    canvas.drawText("${pt.name}(除外)", x + 14f, y - 10f, lblPaint)
-                } else {
-                    canvas.drawCircle(x, y, 8f, ptPaint)
-                    canvas.drawText(pt.name, x + 12f, y - 10f, lblPaint)
-                }
-            }
-        }
-
-        val outName = "WPT_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.JAPAN).format(Date())}.png"
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, outName)
-            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/WptArea")
-            }
-        }
-        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
-        context.contentResolver.openOutputStream(uri)?.use { out ->
-            bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
-        }
-        true
-    } catch (e: Exception) {
-        false
-    }
-}
+            val exPaint = Paint().apply { color = AndroidColor.rgb(217, 119, 6); strokeWidth =
