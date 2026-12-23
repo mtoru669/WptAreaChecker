@@ -56,7 +56,7 @@ class MainActivity : ComponentActivity() {
 fun WptAreaScreen() {
     val context = LocalContext.current
     var fileName by remember { mutableStateOf("未選択") }
-    var sortMode by remember { mutableStateOf(SortMode.NAME_NATURAL) }
+    var sortMode by remember { mutableStateOf(SortMode.GPX_ORDER) }
     var points by remember { mutableStateOf<List<WptPoint>>(emptyList()) }
     val result = remember(points) { GeoUtils.calculate(points) }
 
@@ -77,7 +77,6 @@ fun WptAreaScreen() {
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-        // Header & Action buttons
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -104,7 +103,7 @@ fun WptAreaScreen() {
                         Toast.makeText(context, "画像保存に失敗しました", Toast.LENGTH_SHORT).show()
                     }
                 },
-                enabled = result.activeCount >= 3,
+                enabled = points.size >= 3,
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E6F40))
             ) {
                 Text("PNG保存")
@@ -113,7 +112,6 @@ fun WptAreaScreen() {
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Sort Mode Row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -127,16 +125,6 @@ fun WptAreaScreen() {
             )
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilterChip(
-                    selected = sortMode == SortMode.NAME_NATURAL,
-                    onClick = {
-                        sortMode = SortMode.NAME_NATURAL
-                        if (points.isNotEmpty()) {
-                            points = GeoUtils.applySort(points, SortMode.NAME_NATURAL)
-                        }
-                    },
-                    label = { Text("点名順", fontSize = 11.sp) }
-                )
-                FilterChip(
                     selected = sortMode == SortMode.GPX_ORDER,
                     onClick = {
                         sortMode = SortMode.GPX_ORDER
@@ -146,10 +134,19 @@ fun WptAreaScreen() {
                     },
                     label = { Text("GPX順", fontSize = 11.sp) }
                 )
+                FilterChip(
+                    selected = sortMode == SortMode.NAME_NATURAL,
+                    onClick = {
+                        sortMode = SortMode.NAME_NATURAL
+                        if (points.isNotEmpty()) {
+                            points = GeoUtils.applySort(points, SortMode.NAME_NATURAL)
+                        }
+                    },
+                    label = { Text("点名順", fontSize = 11.sp) }
+                )
             }
         }
 
-        // Summary Card
         Card(
             modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
             shape = RoundedCornerShape(10.dp),
@@ -178,30 +175,18 @@ fun WptAreaScreen() {
                         )
                     }
                 }
-                if (result.duplicateNames.isNotEmpty()) {
+                if (result.hasDuplicateName) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        "重複点名あり（古い方を自動除外）: ${result.duplicateNames.joinToString(", ")}",
+                        "重複点名あり",
                         fontSize = 12.sp,
                         color = Color(0xFFB91C1C),
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-                if (result.closingDiffsM.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    val diffText = result.closingDiffsM.joinToString(" / ") { (n, d) ->
-                        "$n: ${String.format(Locale.JAPAN, "%.2f", d)}m"
-                    }
-                    Text(
-                        "除外点→BP距離（閉合差参考）: $diffText",
-                        fontSize = 12.sp,
-                        color = Color(0xFFB45309)
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
         }
 
-        // Polygon Canvas
         Card(
             modifier = Modifier.fillMaxWidth().weight(1f),
             shape = RoundedCornerShape(10.dp),
@@ -212,20 +197,19 @@ fun WptAreaScreen() {
                     Text("「GPX読込」から *_wpt.gpx を選択してください", color = Color.Gray)
                 }
             } else {
-                PolygonPreview(points = points, modifier = Modifier.fillMaxSize().padding(16.dp))
+                PolygonPreview(points = points, modifier = Modifier.fillMaxSize().padding(12.dp))
             }
         }
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Point Toggle & Reorder List
         Text(
             "測点一覧（タップで除外切替 / ↑↓で順番調整 / 有効 ${result.activeCount} 点）",
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold
         )
         LazyColumn(
-            modifier = Modifier.fillMaxWidth().height(180.dp).background(Color.White, RoundedCornerShape(8.dp))
+            modifier = Modifier.fillMaxWidth().height(150.dp).background(Color.White, RoundedCornerShape(8.dp))
         ) {
             itemsIndexed(points) { idx, pt ->
                 Row(
@@ -248,7 +232,7 @@ fun WptAreaScreen() {
                         }
                     )
                     Text(
-                        text = "${pt.index}. ${pt.name} (元${pt.originalOrder})",
+                        text = "${pt.index}. ${pt.name}",
                         modifier = Modifier.weight(1f),
                         fontSize = 13.sp,
                         color = if (pt.excluded) Color(0xFF999999) else Color.Black,
@@ -307,7 +291,7 @@ fun PolygonPreview(points: List<WptPoint>, modifier: Modifier = Modifier) {
 
         val spanX = max(1.0, maxX - minX)
         val spanY = max(1.0, maxY - minY)
-        val pad = 40f
+        val pad = 36f
         val drawW = max(1f, size.width - pad * 2)
         val drawH = max(1f, size.height - pad * 2)
         val scale = min(drawW / spanX.toFloat(), drawH / spanY.toFloat())
@@ -322,17 +306,18 @@ fun PolygonPreview(points: List<WptPoint>, modifier: Modifier = Modifier) {
         }
 
         val active = points.filter { !it.excluded }
-        if (active.size >= 2) {
+        val drawTargets = if (active.size >= 3) active else points
+        if (drawTargets.size >= 2) {
             val path = androidx.compose.ui.graphics.Path().apply {
-                val first = toScreen(active[0])
+                val first = toScreen(drawTargets[0])
                 moveTo(first.x, first.y)
-                for (i in 1 until active.size) {
-                    val p = toScreen(active[i])
+                for (i in 1 until drawTargets.size) {
+                    val p = toScreen(drawTargets[i])
                     lineTo(p.x, p.y)
                 }
-                if (active.size >= 3) close()
+                if (drawTargets.size >= 3) close()
             }
-            if (active.size >= 3) {
+            if (drawTargets.size >= 3) {
                 drawPath(path = path, color = Color(0x332E6F40))
             }
             drawPath(path = path, color = Color(0xFF1B4332), style = Stroke(width = 5f))
@@ -418,10 +403,11 @@ private fun saveDiagramPng(context: android.content.Context, sourceName: String,
             fun py(pt: WptPoint) = areaBottom - (offY - areaTop) - (pt.x - minY).toFloat() * scale
 
             val active = pts.filter { !it.excluded }
-            if (active.size >= 3) {
+            val drawTargets = if (active.size >= 3) active else pts
+            if (drawTargets.size >= 3) {
                 val path = Path().apply {
-                    moveTo(px(active[0]), py(active[0]))
-                    for (i in 1 until active.size) lineTo(px(active[i]), py(active[i]))
+                    moveTo(px(drawTargets[0]), py(drawTargets[0]))
+                    for (i in 1 until drawTargets.size) lineTo(px(drawTargets[i]), py(drawTargets[i]))
                     close()
                 }
                 val fillPaint = Paint().apply {
