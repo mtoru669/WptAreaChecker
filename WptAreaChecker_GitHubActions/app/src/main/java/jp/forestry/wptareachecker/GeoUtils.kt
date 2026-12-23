@@ -3,16 +3,19 @@ package jp.forestry.wptareachecker
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.InputStream
+import java.text.Normalizer
 import kotlin.math.*
 
 data class WptPoint(
     val index: Int,
+    val originalOrder: Int,
     val name: String,
     val lat: Double,
     val lon: Double,
     val x: Double, // 北方向 (m) EPSG:6676
     val y: Double, // 東方向 (m) EPSG:6676
-    val excluded: Boolean = false
+    val excluded: Boolean = false,
+    val isDuplicateName: Boolean = false
 )
 
 data class SurveyResult(
@@ -21,8 +24,14 @@ data class SurveyResult(
     val areaM2: Double,
     val areaHa: Double,
     val perimeterM: Double,
-    val closingDiffsM: List<Pair<String, Double>>
+    val closingDiffsM: List<Pair<String, Double>>,
+    val duplicateNames: List<String>
 )
+
+enum class SortMode {
+    NAME_NATURAL, // 点名順（BP先頭・数値/枝番自然順）
+    GPX_ORDER     // GPX出現順
+}
 
 object GeoUtils {
     // 平面直角座標系 第VIII系 (EPSG:6676) 原点: 北緯36度00分, 東経138度30分
@@ -34,10 +43,6 @@ object GeoUtils {
     private const val F = 1.0 / INV_F
     private const val N = F / (2.0 - F)
 
-    /**
-     * 国土地理院 河瀬和重氏の計算式に基づく 緯度経度(WGS84/JGD2011) -> 平面直角座標(m) 変換
-     * 戻り値: Pair(x: 北方向m, y: 東方向m)
-     */
     fun latLonToXY(latDeg: Double, lonDeg: Double): Pair<Double, Double> {
         val phi = Math.toRadians(latDeg)
         val lam = Math.toRadians(lonDeg)
@@ -90,7 +95,11 @@ object GeoUtils {
         return Pair(x, y)
     }
 
-    fun parseGpx(inputStream: InputStream, excludeLastTwo: Boolean = true): List<WptPoint> {
+    fun parseGpx(
+        inputStream: InputStream,
+        excludeLastTwo: Boolean = true,
+        sortMode: SortMode = SortMode.NAME_NATURAL
+    ): List<WptPoint> {
         val factory = XmlPullParserFactory.newInstance()
         val parser = factory.newPullParser()
         parser.setInput(inputStream, "UTF-8")
@@ -137,20 +146,114 @@ object GeoUtils {
             eventType = parser.next()
         }
 
+        val normalizedNames = rawList.map { normalizeKey(it.first) }
+        val nameCounts = normalizedNames.groupingBy { it }.eachCount()
+        val seenLastIndex = mutableMapOf<String, Int>()
+        normalizedNames.forEachIndexed { idx, key -> seenLastIndex[key] = idx }
+
         val total = rawList.size
-        return rawList.mapIndexed { idx, (name, lat, lon) ->
+        val basePoints = rawList.mapIndexed { idx, (name, lat, lon) ->
             val (x, y) = latLonToXY(lat, lon)
-            val isExcluded = excludeLastTwo && total >= 5 && idx >= total - 2
+            val key = normalizedNames[idx]
+            val isDup = (nameCounts[key] ?: 0) >= 2
+            val isOlderDuplicate = isDup && idx < (seenLastIndex[key] ?: idx)
+            val isTailExcluded = excludeLastTwo && total >= 5 && idx >= total - 2
             WptPoint(
                 index = idx + 1,
+                originalOrder = idx + 1,
                 name = name,
                 lat = lat,
                 lon = lon,
                 x = x,
                 y = y,
-                excluded = isExcluded
+                excluded = isOlderDuplicate || isTailExcluded,
+                isDuplicateName = isDup
             )
         }
+
+        return applySort(basePoints, sortMode)
+    }
+
+    fun applySort(points: List<WptPoint>, mode: SortMode): List<WptPoint> {
+        val sorted = when (mode) {
+            SortMode.GPX_ORDER -> points.sortedBy { it.originalOrder }
+            SortMode.NAME_NATURAL -> points.sortedWith { a, b ->
+                compareNaturalName(a.name, b.name).let { cmp ->
+                    if (cmp != 0) cmp else a.originalOrder.compareTo(b.originalOrder)
+                }
+            }
+        }
+        return sorted.mapIndexed { idx, pt -> pt.copy(index = idx + 1) }
+    }
+
+    fun applyTailExclusion(points: List<WptPoint>): List<WptPoint> {
+        if (points.size < 5) return points
+        val maxOrder = points.maxOf { it.originalOrder }
+        return points.map { pt ->
+            val isTail = pt.originalOrder >= maxOrder - 1
+            pt.copy(excluded = if (isTail) true else pt.excluded)
+        }
+    }
+
+    private fun normalizeKey(name: String): String {
+        return Normalizer.normalize(name, Normalizer.Form.NFKC)
+            .trim()
+            .uppercase()
+            .replace(".", "")
+            .replace(" ", "")
+    }
+
+    private fun compareNaturalName(a: String, b: String): Int {
+        val ka = normalizeKey(a)
+        val kb = normalizeKey(b)
+
+        val rankA = basePointRank(ka)
+        val rankB = basePointRank(kb)
+        if (rankA != rankB) return rankA.compareTo(rankB)
+
+        val tokensA = tokenize(ka)
+        val tokensB = tokenize(kb)
+        val n = minOf(tokensA.size, tokensB.size)
+
+        for (i in 0 until n) {
+            val ta = tokensA[i]
+            val tb = tokensB[i]
+            val numA = ta.toLongOrNull()
+            val numB = tb.toLongOrNull()
+            if (numA != null && numB != null) {
+                if (numA != numB) return numA.compareTo(numB)
+            } else {
+                val c = ta.compareTo(tb)
+                if (c != 0) return c
+            }
+        }
+        return tokensA.size.compareTo(tokensB.size)
+    }
+
+    private fun basePointRank(key: String): Int = when {
+        key == "BP" || key == "B.P" || key == "始点" || key == "0" -> 0
+        else -> 1
+    }
+
+    private fun tokenize(s: String): List<String> {
+        val result = mutableListOf<String>()
+        val buf = StringBuilder()
+        var isDigitMode: Boolean? = null
+
+        for (ch in s) {
+            val d = ch.isDigit()
+            if (isDigitMode == null || isDigitMode == d) {
+                buf.append(ch)
+                isDigitMode = d
+            } else {
+                result.add(buf.toString())
+                buf.clear()
+                buf.append(ch)
+                isDigitMode = d
+            }
+        }
+        if (buf.isNotEmpty()) result.add(buf.toString())
+        return result
     }
 
     fun calculate(points: List<WptPoint>): SurveyResult {
@@ -163,7 +266,6 @@ object GeoUtils {
             for (i in active.indices) {
                 val p1 = active[i]
                 val p2 = active[(i + 1) % active.size]
-                // Shoelace formula (x=North, y=East)
                 sum += p1.y * p2.x - p2.y * p1.x
                 perimeter += hypot(p2.x - p1.x, p2.y - p1.y)
             }
@@ -178,13 +280,16 @@ object GeoUtils {
             }
         } else emptyList()
 
+        val dupNames = points.filter { it.isDuplicateName }.map { it.name }.distinct()
+
         return SurveyResult(
             points = points,
             activeCount = active.size,
             areaM2 = area,
             areaHa = area / 10000.0,
             perimeterM = perimeter,
-            closingDiffsM = closingDiffs
+            closingDiffsM = closingDiffs,
+            duplicateNames = dupNames
         )
     }
 }
