@@ -24,13 +24,12 @@ data class SurveyResult(
     val areaM2: Double,
     val areaHa: Double,
     val perimeterM: Double,
-    val closingDiffsM: List<Pair<String, Double>>,
-    val duplicateNames: List<String>
+    val hasDuplicateName: Boolean
 )
 
 enum class SortMode {
-    NAME_NATURAL, // 点名順（BP先頭・数値/枝番自然順）
-    GPX_ORDER     // GPX出現順
+    NAME_NATURAL, // 点名順（手動切替用）
+    GPX_ORDER     // GPX出現順（既定）
 }
 
 object GeoUtils {
@@ -98,7 +97,7 @@ object GeoUtils {
     fun parseGpx(
         inputStream: InputStream,
         excludeLastTwo: Boolean = true,
-        sortMode: SortMode = SortMode.NAME_NATURAL
+        sortMode: SortMode = SortMode.GPX_ORDER
     ): List<WptPoint> {
         val factory = XmlPullParserFactory.newInstance()
         val parser = factory.newPullParser()
@@ -146,17 +145,12 @@ object GeoUtils {
             eventType = parser.next()
         }
 
-        val normalizedNames = rawList.map { normalizeKey(it.first) }
-        val nameCounts = normalizedNames.groupingBy { it }.eachCount()
-        val seenLastIndex = mutableMapOf<String, Int>()
-        normalizedNames.forEachIndexed { idx, key -> seenLastIndex[key] = idx }
-
+        val nameCounts = rawList.map { normalizeKey(it.first) }.groupingBy { it }.eachCount()
         val total = rawList.size
         val basePoints = rawList.mapIndexed { idx, (name, lat, lon) ->
             val (x, y) = latLonToXY(lat, lon)
-            val key = normalizedNames[idx]
+            val key = normalizeKey(name)
             val isDup = (nameCounts[key] ?: 0) >= 2
-            val isOlderDuplicate = isDup && idx < (seenLastIndex[key] ?: idx)
             val isTailExcluded = excludeLastTwo && total >= 5 && idx >= total - 2
             WptPoint(
                 index = idx + 1,
@@ -166,7 +160,7 @@ object GeoUtils {
                 lon = lon,
                 x = x,
                 y = y,
-                excluded = isOlderDuplicate || isTailExcluded,
+                excluded = isTailExcluded,
                 isDuplicateName = isDup
             )
         }
@@ -272,24 +266,13 @@ object GeoUtils {
             area = abs(sum) * 0.5
         }
 
-        val bp = active.firstOrNull()
-        val closingDiffs = if (bp != null) {
-            points.filter { it.excluded }.map { ex ->
-                val dist = hypot(ex.x - bp.x, ex.y - bp.y)
-                Pair(ex.name, dist)
-            }
-        } else emptyList()
-
-        val dupNames = points.filter { it.isDuplicateName }.map { it.name }.distinct()
-
         return SurveyResult(
             points = points,
             activeCount = active.size,
             areaM2 = area,
             areaHa = area / 10000.0,
             perimeterM = perimeter,
-            closingDiffsM = closingDiffs,
-            duplicateNames = dupNames
+            hasDuplicateName = points.any { it.isDuplicateName }
         )
     }
 }
