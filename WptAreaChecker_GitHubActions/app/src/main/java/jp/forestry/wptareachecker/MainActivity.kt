@@ -288,7 +288,7 @@ fun WptAreaScreen() {
                                 pt.fixType.contains("DGPS", ignoreCase = true) -> Color(0xFFB91C1C)
                                 pt.fixType.contains("FLOAT", ignoreCase = true) -> Color(0xFFD97706)
                                 pt.fixType.contains("FIX", ignoreCase = true) -> Color(0xFF1B4332)
-                                pt.fixType.contains("3D", ignoreCase = true) -> Color(0xFF374151)
+                                pt.fixType.contains("3D", ignoreCase = true) -> Color(0xFF1B4332)
                                 else -> Color(0xFF888888)
                             }
                             Text(
