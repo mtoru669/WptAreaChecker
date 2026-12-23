@@ -4,6 +4,9 @@ import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.InputStream
 import java.text.Normalizer
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.*
 
 data class WptPoint(
@@ -14,6 +17,8 @@ data class WptPoint(
     val lon: Double,
     val x: Double, // 北方向 (m) EPSG:6676
     val y: Double, // 東方向 (m) EPSG:6676
+    val fixType: String = "fix:-",
+    val timeLabel: String = "--:--:--",
     val excluded: Boolean = false,
     val isDuplicateName: Boolean = false
 )
@@ -94,6 +99,14 @@ object GeoUtils {
         return Pair(x, y)
     }
 
+    private data class RawWpt(
+        val name: String,
+        val lat: Double,
+        val lon: Double,
+        val fixType: String,
+        val timeLabel: String
+    )
+
     fun parseGpx(
         inputStream: InputStream,
         excludeLastTwo: Boolean = true,
@@ -103,69 +116,126 @@ object GeoUtils {
         val parser = factory.newPullParser()
         parser.setInput(inputStream, "UTF-8")
 
-        val rawList = mutableListOf<Triple<String, Double, Double>>()
+        val rawList = mutableListOf<RawWpt>()
         var eventType = parser.eventType
         var inWpt = false
         var currentLat = 0.0
         var currentLon = 0.0
         var currentName = ""
-        var inName = false
+        var currentTimeRaw = ""
+        var currentFixRaw = ""
+        var currentFixModeRaw = ""
+        var activeTag: String? = null
 
         while (eventType != XmlPullParser.END_DOCUMENT) {
             when (eventType) {
                 XmlPullParser.START_TAG -> {
-                    when (parser.name.lowercase()) {
-                        "wpt" -> {
-                            inWpt = true
-                            currentLat = parser.getAttributeValue(null, "lat")?.toDoubleOrNull() ?: 0.0
-                            currentLon = parser.getAttributeValue(null, "lon")?.toDoubleOrNull() ?: 0.0
-                            currentName = ""
-                        }
-                        "name" -> if (inWpt) inName = true
+                    val tag = parser.name.substringAfterLast(':').lowercase(Locale.ROOT)
+                    if (tag == "wpt") {
+                        inWpt = true
+                        currentLat = parser.getAttributeValue(null, "lat")?.toDoubleOrNull() ?: 0.0
+                        currentLon = parser.getAttributeValue(null, "lon")?.toDoubleOrNull() ?: 0.0
+                        currentName = ""
+                        currentTimeRaw = ""
+                        currentFixRaw = ""
+                        currentFixModeRaw = ""
+                        activeTag = null
+                    } else if (inWpt) {
+                        activeTag = tag
                     }
                 }
                 XmlPullParser.TEXT -> {
-                    if (inWpt && inName) {
-                        currentName += parser.text
+                    if (inWpt && activeTag != null) {
+                        val txt = parser.text
+                        when (activeTag) {
+                            "name" -> currentName += txt
+                            "time" -> currentTimeRaw += txt
+                            "fix" -> currentFixRaw += txt
+                            "fixmode" -> currentFixModeRaw += txt
+                        }
                     }
                 }
                 XmlPullParser.END_TAG -> {
-                    when (parser.name.lowercase()) {
-                        "name" -> inName = false
-                        "wpt" -> {
-                            if (inWpt) {
-                                val label = currentName.trim().ifEmpty { "P${rawList.size + 1}" }
-                                rawList.add(Triple(label, currentLat, currentLon))
-                                inWpt = false
-                            }
-                        }
+                    val tag = parser.name.substringAfterLast(':').lowercase(Locale.ROOT)
+                    if (tag == "wpt" && inWpt) {
+                        val label = currentName.trim().ifEmpty { "P${rawList.size + 1}" }
+                        val fix = formatFixLabel(currentFixRaw, currentFixModeRaw)
+                        val timeLbl = formatTimeJst(currentTimeRaw.trim())
+                        rawList.add(RawWpt(label, currentLat, currentLon, fix, timeLbl))
+                        inWpt = false
+                        activeTag = null
+                    } else if (inWpt && tag == activeTag) {
+                        activeTag = null
                     }
                 }
             }
             eventType = parser.next()
         }
 
-        val nameCounts = rawList.map { normalizeKey(it.first) }.groupingBy { it }.eachCount()
+        val nameCounts = rawList.map { normalizeKey(it.name) }.groupingBy { it }.eachCount()
         val total = rawList.size
-        val basePoints = rawList.mapIndexed { idx, (name, lat, lon) ->
-            val (x, y) = latLonToXY(lat, lon)
-            val key = normalizeKey(name)
+        val basePoints = rawList.mapIndexed { idx, w ->
+            val (x, y) = latLonToXY(w.lat, w.lon)
+            val key = normalizeKey(w.name)
             val isDup = (nameCounts[key] ?: 0) >= 2
             val isTailExcluded = excludeLastTwo && total >= 5 && idx >= total - 2
             WptPoint(
                 index = idx + 1,
                 originalOrder = idx + 1,
-                name = name,
-                lat = lat,
-                lon = lon,
+                name = w.name,
+                lat = w.lat,
+                lon = w.lon,
                 x = x,
                 y = y,
+                fixType = w.fixType,
+                timeLabel = w.timeLabel,
                 excluded = isTailExcluded,
                 isDuplicateName = isDup
             )
         }
 
         return applySort(basePoints, sortMode)
+    }
+
+    private fun formatFixLabel(fixRaw: String, fixModeRaw: String): String {
+        val f = fixRaw.trim().uppercase(Locale.ROOT)
+        val m = fixModeRaw.trim().uppercase(Locale.ROOT)
+        return when {
+            f.contains("RTK") && f.contains("FLOAT") -> "fix:FLOAT"
+            f.contains("RTK") || f == "FIX" -> "fix:FIX"
+            f == "DGPS" || f == "DGNSS" || m.contains("DGNSS") || m.contains("DGPS") -> "fix:DGPS"
+            f == "3D" -> "fix:3D"
+            f == "2D" -> "fix:2D"
+            f.isNotEmpty() -> "fix:$f"
+            m.isNotEmpty() -> "fix:$m"
+            else -> "fix:-"
+        }
+    }
+
+    private fun formatTimeJst(raw: String): String {
+        if (raw.isEmpty()) return "--:--:--"
+        val cleaned = raw.replace(Regex("\\.(\\d+)"), "")
+        val patterns = listOf(
+            Pair("yyyy-MM-dd'T'HH:mm:ssXXX", null),
+            Pair("yyyy-MM-dd'T'HH:mm:ss'Z'", "UTC")
+        )
+        for ((pattern, tzId) in patterns) {
+            try {
+                val sdf = SimpleDateFormat(pattern, Locale.US).apply {
+                    if (tzId != null) timeZone = TimeZone.getTimeZone(tzId)
+                }
+                val date = sdf.parse(cleaned)
+                if (date != null) {
+                    val outFmt = SimpleDateFormat("HH:mm:ss", Locale.JAPAN).apply {
+                        timeZone = TimeZone.getTimeZone("Asia/Tokyo")
+                    }
+                    return outFmt.format(date)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        val tPart = raw.substringAfter('T', raw)
+        return tPart.substringBefore('+').substringBefore('-').substringBefore('Z').take(8).ifEmpty { "--:--:--" }
     }
 
     fun applySort(points: List<WptPoint>, mode: SortMode): List<WptPoint> {
@@ -192,7 +262,7 @@ object GeoUtils {
     private fun normalizeKey(name: String): String {
         return Normalizer.normalize(name, Normalizer.Form.NFKC)
             .trim()
-            .uppercase()
+            .uppercase(Locale.ROOT)
             .replace(".", "")
             .replace(" ", "")
     }
