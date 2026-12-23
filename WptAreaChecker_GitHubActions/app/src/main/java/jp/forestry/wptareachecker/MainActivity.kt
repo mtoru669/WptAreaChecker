@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
 fun WptAreaScreen() {
     val context = LocalContext.current
     var fileName by remember { mutableStateOf("未選択") }
+    var lastExportBaseName by remember { mutableStateOf("points_6676") }
     var sortMode by remember { mutableStateOf(SortMode.GPX_ORDER) }
     var points by remember { mutableStateOf<List<WptPoint>>(emptyList()) }
     var scale by remember { mutableStateOf(1f) }
@@ -74,14 +75,33 @@ fun WptAreaScreen() {
         panOffset += panChange
     }
 
+    val gpkgExporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/geopackage+sqlite3")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                val count = GpkgManager.exportActivePoints(context, uri, points)
+                Toast.makeText(context, "GPKG出力完了: 有効${count}点", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(context, "GPKG出力エラー: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
             try {
-                fileName = queryDisplayName(context, uri) ?: "survey_wpt.gpx"
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    points = GeoUtils.parseGpx(stream, excludeLastTwo = true, sortMode = sortMode)
+                val displayName = queryDisplayName(context, uri) ?: "survey_wpt.gpx"
+                fileName = displayName
+                lastExportBaseName = displayName.substringBeforeLast('.') + "_6676"
+                points = if (displayName.endsWith(".gpkg", ignoreCase = true)) {
+                    GpkgManager.importPoints(context, uri, sortMode)
+                } else {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        GeoUtils.parseGpx(stream, excludeLastTwo = true, sortMode = sortMode)
+                    } ?: emptyList()
                 }
                 scale = 1f
                 panOffset = Offset.Zero
@@ -97,7 +117,7 @@ fun WptAreaScreen() {
             .fillMaxSize()
             .padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
-        // 1行目: ファイル名 + GPX読込のみ + 並び替え切替
+        // 1行目: ファイル名 + 読込 + GPKG出力 + 並び替え切替
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -113,10 +133,18 @@ fun WptAreaScreen() {
             )
             FilledTonalButton(
                 onClick = { filePicker.launch(arrayOf("*/*")) },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 modifier = Modifier.height(30.dp)
             ) {
-                Text("GPX読込", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                Text("読込", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+            FilledTonalButton(
+                onClick = { gpkgExporter.launch("$lastExportBaseName.gpkg") },
+                enabled = points.count { !it.excluded } >= 1,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                modifier = Modifier.height(30.dp)
+            ) {
+                Text("GPKG出力", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             }
             CompactSortToggle(
                 label = "GPX",
@@ -229,7 +257,7 @@ fun WptAreaScreen() {
             ) {
                 if (points.isEmpty()) {
                     Text(
-                        "右上の「GPX読込」から *_wpt.gpx を選択",
+                        "右上の「読込」から *_wpt.gpx または *.gpkg を選択",
                         fontSize = 12.sp,
                         color = Color.Gray,
                         modifier = Modifier.align(Alignment.Center)
@@ -271,7 +299,7 @@ fun WptAreaScreen() {
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        // 4行目: 測点一覧ヘッダ（極小）
+        // 4行目: 測点一覧ヘッダ
         Row(
             modifier = Modifier
                 .fillMaxWidth()
