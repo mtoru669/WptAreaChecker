@@ -79,17 +79,28 @@ object GpkgManager {
             )
 
             db.execSQL("DROP TABLE IF EXISTS $TABLE_NAME;")
+            // GPX(<wpt>)の属性順に合わせたテーブル定義
             db.execSQL(
                 """
                 CREATE TABLE $TABLE_NAME (
                     fid INTEGER PRIMARY KEY AUTOINCREMENT,
                     geom BLOB,
-                    seq INTEGER,
+                    point_number INTEGER,
                     name TEXT,
-                    fix_type TEXT,
-                    time_label TEXT,
+                    cmt TEXT,
+                    ele DOUBLE,
+                    time TEXT,
+                    geoidheight DOUBLE,
+                    fix TEXT,
+                    fix_mode TEXT,
+                    sat INTEGER,
+                    hdop DOUBLE,
+                    vdop DOUBLE,
+                    pdop DOUBLE,
                     x_north DOUBLE,
-                    y_east DOUBLE
+                    y_east DOUBLE,
+                    lat DOUBLE,
+                    lon DOUBLE
                 );
                 """.trimIndent()
             )
@@ -119,18 +130,41 @@ object GpkgManager {
             db.beginTransaction()
             try {
                 val stmt = db.compileStatement(
-                    "INSERT INTO $TABLE_NAME (geom, seq, name, fix_type, time_label, x_north, y_east) VALUES (?, ?, ?, ?, ?, ?, ?)"
+                    """
+                    INSERT INTO $TABLE_NAME (
+                        geom, point_number, name, cmt, ele, time, geoidheight,
+                        fix, fix_mode, sat, hdop, vdop, pdop,
+                        x_north, y_east, lat, lon
+                    ) VALUES (?, ?, ?, ?, NULL, ?, NULL, ?, ?, NULL, NULL, NULL, NULL, ?, ?, ?, ?)
+                    """.trimIndent()
                 )
                 activePoints.forEachIndexed { i, pt ->
                     val blob = encodePointBlob(srsId = SRS_ID, eastingY = pt.y, northingX = pt.x)
+                    val fixLower = pt.fixType.lowercase(Locale.ROOT)
+                    val fixTag = when {
+                        fixLower.contains("dgps") || fixLower.contains("dgnss") -> "dgps"
+                        fixLower.contains("3d") -> "3d"
+                        else -> pt.fixType
+                    }
+                    val fixModeTag = when {
+                        fixLower.contains("dgps") || fixLower.contains("dgnss") -> "3D DGNSS"
+                        fixLower.contains("3d") -> "3D"
+                        else -> pt.fixType
+                    }
+                    val cmtText = "orig=${pt.originalOrder} lat=${pt.lat} lon=${pt.lon}"
+
                     stmt.clearBindings()
                     stmt.bindBlob(1, blob)
                     stmt.bindLong(2, (i + 1).toLong())
                     stmt.bindString(3, pt.name)
-                    stmt.bindString(4, pt.fixType)
+                    stmt.bindString(4, cmtText)
                     stmt.bindString(5, pt.timeLabel)
-                    stmt.bindDouble(6, pt.x)
-                    stmt.bindDouble(7, pt.y)
+                    stmt.bindString(6, fixTag)
+                    stmt.bindString(7, fixModeTag)
+                    stmt.bindDouble(8, pt.x)
+                    stmt.bindDouble(9, pt.y)
+                    stmt.bindDouble(10, pt.lat)
+                    stmt.bindDouble(11, pt.lon)
                     stmt.executeInsert()
                 }
                 db.setTransactionSuccessful()
@@ -160,24 +194,43 @@ object GpkgManager {
                 val geomCol = geomMeta.columnName
 
                 val columns = getColumnNames(db, table)
-                val hasSeq = "seq" in columns
+                val orderCol = when {
+                    "point_number" in columns -> "point_number"
+                    "seq" in columns -> "seq"
+                    else -> null
+                }
+                val fixCol = when {
+                    "fix_mode" in columns -> "fix_mode"
+                    "fix" in columns -> "fix"
+                    "fix_type" in columns -> "fix_type"
+                    else -> null
+                }
+                val timeCol = when {
+                    "time" in columns -> "time"
+                    "time_label" in columns -> "time_label"
+                    else -> null
+                }
                 val hasName = "name" in columns
-                val hasFix = "fix_type" in columns
-                val hasTime = "time_label" in columns
+                val hasLat = "lat" in columns
+                val hasLon = "lon" in columns
 
-                val orderBy = if (hasSeq) "ORDER BY seq ASC, rowid ASC" else "ORDER BY rowid ASC"
+                val orderBy = if (orderCol != null) "ORDER BY $orderCol ASC, rowid ASC" else "ORDER BY rowid ASC"
                 val selectCols = buildList {
                     add(geomCol)
                     if (hasName) add("name")
-                    if (hasFix) add("fix_type")
-                    if (hasTime) add("time_label")
+                    if (fixCol != null) add(fixCol)
+                    if (timeCol != null) add(timeCol)
+                    if (hasLat) add("lat")
+                    if (hasLon) add("lon")
                 }.joinToString(", ")
 
                 db.rawQuery("SELECT $selectCols FROM $table $orderBy", null).use { cursor ->
                     val geomIdx = cursor.getColumnIndexOrThrow(geomCol)
                     val nameIdx = if (hasName) cursor.getColumnIndex("name") else -1
-                    val fixIdx = if (hasFix) cursor.getColumnIndex("fix_type") else -1
-                    val timeIdx = if (hasTime) cursor.getColumnIndex("time_label") else -1
+                    val fixIdx = if (fixCol != null) cursor.getColumnIndex(fixCol) else -1
+                    val timeIdx = if (timeCol != null) cursor.getColumnIndex(timeCol) else -1
+                    val latIdx = if (hasLat) cursor.getColumnIndex("lat") else -1
+                    val lonIdx = if (hasLon) cursor.getColumnIndex("lon") else -1
 
                     var rowNum = 1
                     while (cursor.moveToNext()) {
@@ -198,6 +251,8 @@ object GpkgManager {
                         } else {
                             ""
                         }
+                        val lat = if (latIdx >= 0 && !cursor.isNull(latIdx)) cursor.getDouble(latIdx) else 0.0
+                        val lon = if (lonIdx >= 0 && !cursor.isNull(lonIdx)) cursor.getDouble(lonIdx) else 0.0
 
                         rawList.add(
                             WptPoint(
@@ -210,8 +265,8 @@ object GpkgManager {
                                 excluded = false,
                                 isDuplicateName = false,
                                 originalOrder = rowNum,
-                                lat = 0.0,
-                                lon = 0.0
+                                lat = lat,
+                                lon = lon
                             )
                         )
                         rowNum++
