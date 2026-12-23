@@ -39,6 +39,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.max
@@ -56,6 +58,14 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
+
+private fun formatFloor(value: Double, scale: Int): String {
+    if (!value.isFinite() || value <= 0.0) {
+        return if (scale <= 0) "0" else "0." + "0".repeat(scale)
+    }
+    val bd = BigDecimal.valueOf(value).setScale(scale, RoundingMode.FLOOR)
+    return bd.toPlainString()
 }
 
 @Composable
@@ -170,7 +180,11 @@ fun WptAreaScreen() {
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        // 2行目: 面積・ha・周囲長（10ha〜100haでも崩れないレイアウト）
+        // 2行目: ha主表示（下4桁切捨て）と m²補助表示を入れ替え
+        val haFloorText = formatFloor(result.areaHa, 4)
+        val m2FloorText = formatFloor(result.areaM2, 1)
+        val periFloorText = formatFloor(result.perimeterM, 1)
+
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(8.dp),
@@ -185,14 +199,14 @@ fun WptAreaScreen() {
             ) {
                 Column(modifier = Modifier.weight(1.25f)) {
                     Text(
-                        "面積 (6676)",
+                        "面積 ha (切捨て/6676)",
                         fontSize = 9.sp,
                         color = Color(0xFF6B7280),
                         maxLines = 1,
                         softWrap = false
                     )
                     Text(
-                        String.format(Locale.JAPAN, "%.1f m²", result.areaM2),
+                        "$haFloorText ha",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF1B4332),
@@ -206,7 +220,7 @@ fun WptAreaScreen() {
                     horizontalAlignment = Alignment.End
                 ) {
                     Text(
-                        String.format(Locale.JAPAN, "%.4f ha", result.areaHa),
+                        "$m2FloorText m²",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color(0xFF111827),
@@ -215,7 +229,7 @@ fun WptAreaScreen() {
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        String.format(Locale.JAPAN, "周 %.1f m", result.perimeterM),
+                        "周 $periFloorText m",
                         fontSize = 10.sp,
                         color = Color(0xFF4B5563),
                         maxLines = 1,
@@ -325,7 +339,7 @@ fun WptAreaScreen() {
 
         Spacer(modifier = Modifier.height(2.dp))
 
-        // 5行目: 測点一覧（表示数を増やしつつ↑↓の押しやすさを維持）
+        // 5行目: 測点一覧
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
@@ -412,7 +426,6 @@ fun WptAreaScreen() {
                         }
                     }
 
-                    // 昇順・手動並び替え用（タップ領域を確保）
                     Box(
                         modifier = Modifier
                             .size(width = 36.dp, height = 38.dp)
@@ -589,7 +602,7 @@ private fun saveDiagramPng(context: android.content.Context, sourceName: String,
         val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.JAPAN).format(Date())
         canvas.drawText("測量確認図: $sourceName", 50f, 70f, titlePaint)
         canvas.drawText(
-            String.format(Locale.JAPAN, "面積: %.2f m² (%.4f ha) / 周囲長: %.1f m", result.areaM2, result.areaHa, result.perimeterM),
+            "面積: ${formatFloor(result.areaHa, 4)} ha (${formatFloor(result.areaM2, 1)} m²) / 周囲長: ${formatFloor(result.perimeterM, 1)} m",
             50f, 120f, infoPaint
         )
         canvas.drawText("出力日時: $dateStr  (EPSG:6676)", 50f, 165f, infoPaint)
