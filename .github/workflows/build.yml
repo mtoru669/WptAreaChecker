@@ -25,10 +25,13 @@ jobs:
           gradle-version: '8.5'
 
       - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+        working-directory: WptAreaChecker_GitHubActions
+        run: |
+          gradle wrapper --gradle-version 8.5 --distribution-type bin --no-daemon
+          ./gradlew assembleDebug --no-daemon
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: WptAreaChecker-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: WptAreaChecker_GitHubActions/app/build/outputs/apk/debug/app-debug.apk
