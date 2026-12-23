@@ -492,7 +492,7 @@ fun PolygonPreview(points: List<WptPoint>, zoomScale: Float = 1f, modifier: Modi
         val active = points.filter { !it.excluded }
         val drawTargets = if (active.size >= 3) active else points
         if (drawTargets.size >= 2) {
-            val path = Path().apply {
+            val path = androidx.compose.ui.graphics.Path().apply {
                 val first = toScreen(drawTargets[0])
                 moveTo(first.x, first.y)
                 for (i in 1 until drawTargets.size) {
