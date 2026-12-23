@@ -18,6 +18,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
@@ -34,6 +35,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,7 +79,23 @@ fun WptAreaScreen() {
     var points by remember { mutableStateOf<List<WptPoint>>(emptyList()) }
     var scale by remember { mutableStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var splitRatio by remember { mutableStateOf(0.55f) } // 図面エリアの高さ比率 (0.22..0.80)
     val result = remember(points) { GeoUtils.calculate(points) }
+
+    val activePoints = remember(points) { points.filter { !it.excluded } }
+    val excludedCount = remember(points) { points.count { it.excluded } }
+    val dgpsCount = remember(activePoints) {
+        activePoints.count { it.fixType.contains("DGPS", ignoreCase = true) || it.fixType.contains("FIX", ignoreCase = true) }
+    }
+    val fix3dCount = remember(activePoints) {
+        activePoints.count {
+            it.fixType.contains("3D", ignoreCase = true) &&
+                !it.fixType.contains("DGPS", ignoreCase = true)
+        }
+    }
+    val avgEdgeM = remember(activePoints, result.perimeterM) {
+        if (activePoints.size >= 2) result.perimeterM / activePoints.size else 0.0
+    }
 
     val transformState = rememberTransformableState { zoomChange, panChange, _ ->
         val newScale = (scale * zoomChange).coerceIn(0.5f, 8f)
@@ -150,7 +168,7 @@ fun WptAreaScreen() {
             }
             FilledTonalButton(
                 onClick = { gpkgExporter.launch("$lastExportBaseName.gpkg") },
-                enabled = points.count { !it.excluded } >= 1,
+                enabled = activePoints.isNotEmpty(),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 modifier = Modifier.height(30.dp)
             ) {
@@ -180,292 +198,362 @@ fun WptAreaScreen() {
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        // 2行目: ha主表示（下4桁切捨て）と m²補助表示を入れ替え
+        // 2行目: 面積ha(主) / m²・外周長 / 点数・fix内訳・平均辺長 (EPSG:6676)
         val haFloorText = formatFloor(result.areaHa, 4)
         val m2FloorText = formatFloor(result.areaM2, 1)
         val periFloorText = formatFloor(result.perimeterM, 1)
+        val avgEdgeText = formatFloor(avgEdgeM, 1)
 
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(8.dp),
             colors = CardDefaults.cardColors(containerColor = Color.White)
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Column(modifier = Modifier.weight(1.25f)) {
-                    Text(
-                        "面積 ha (切捨て/6676)",
-                        fontSize = 9.sp,
-                        color = Color(0xFF6B7280),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    Text(
-                        "$haFloorText ha",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF1B4332),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.End
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        "$m2FloorText m²",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF111827),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        "周 $periFloorText m",
-                        fontSize = 10.sp,
-                        color = Color(0xFF4B5563),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (result.hasDuplicateName) {
-                    Text(
-                        "重複",
-                        fontSize = 10.sp,
-                        color = Color(0xFFB91C1C),
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier
-                            .background(Color(0xFFFEE2E2), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(4.dp))
-
-        // 3行目: 拡大縮小する図面エリア（広く確保）
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1.35f),
-            shape = RoundedCornerShape(8.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.White)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clipToBounds()
-                    .transformable(state = transformState)
-            ) {
-                if (points.isEmpty()) {
-                    Text(
-                        "右上の「読込」から *_wpt.gpx または *.gpkg を選択",
-                        fontSize = 12.sp,
-                        color = Color.Gray,
-                        modifier = Modifier.align(Alignment.Center)
-                    )
-                } else {
-                    PolygonPreview(
-                        points = points,
-                        zoomScale = scale,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(6.dp)
-                            .graphicsLayer(
-                                scaleX = scale,
-                                scaleY = scale,
-                                translationX = panOffset.x,
-                                translationY = panOffset.y
-                            )
-                    )
-                    if (scale != 1f || panOffset != Offset.Zero) {
+                    Column(modifier = Modifier.weight(1.25f)) {
                         Text(
-                            text = "リセット ${String.format(Locale.JAPAN, "%.1f", scale)}x",
-                            fontSize = 10.sp,
-                            color = Color(0xFF1B4332),
+                            "面積 ha (EPSG:6676)",
+                            fontSize = 9.sp,
+                            color = Color(0xFF6B7280),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            "$haFloorText ha",
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1B4332),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.End
+                    ) {
+                        Text(
+                            "$m2FloorText m²",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF111827),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "外周 $periFloorText m",
+                            fontSize = 10.sp,
+                            color = Color(0xFF4B5563),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (result.hasDuplicateName) {
+                        Text(
+                            "重複",
+                            fontSize = 10.sp,
+                            color = Color(0xFFB91C1C),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(4.dp)
-                                .background(Color(0xE6FFFFFF), RoundedCornerShape(4.dp))
-                                .clickable {
-                                    scale = 1f
-                                    panOffset = Offset.Zero
-                                }
-                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                                .background(Color(0xFFFEE2E2), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
                         )
                     }
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        "有効 ${activePoints.size}/${points.size}点 (除外 $excludedCount)  平均辺 $avgEdgeText m",
+                        fontSize = 9.sp,
+                        color = Color(0xFF4B5563),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        "DGPS:$dgpsCount  3D:$fix3dCount",
+                        fontSize = 9.sp,
+                        color = Color(0xFF374151),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
             }
         }
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        // 4行目: 測点一覧ヘッダ
-        Row(
+        // 可変スプリッター領域（図面表示部 + ドラッグ仕切り + 測点一覧）
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 2.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .weight(1f)
         ) {
-            Text(
-                "測点一覧（タップ除外 / 有効 ${result.activeCount}/${points.size}）",
-                fontSize = 10.sp,
-                color = Color(0xFF374151),
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                "DGPS:緑 3D:赤",
-                fontSize = 9.sp,
-                color = Color(0xFF6B7280),
-                maxLines = 1
-            )
-        }
+            val dividerHeight = 20.dp
+            val usableHeight = (maxHeight - dividerHeight).coerceAtLeast(120.dp)
+            val mapHeight = (usableHeight * splitRatio).coerceIn(60.dp, (usableHeight - 70.dp).coerceAtLeast(60.dp))
+            val listHeight = (usableHeight - mapHeight).coerceAtLeast(70.dp)
 
-        Spacer(modifier = Modifier.height(2.dp))
+            Column(modifier = Modifier.fillMaxSize()) {
+                // 図面エリア
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(mapHeight),
+                    shape = RoundedCornerShape(8.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.White)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clipToBounds()
+                            .transformable(state = transformState)
+                    ) {
+                        if (points.isEmpty()) {
+                            Text(
+                                "右上の「読込」から *_wpt.gpx または *.gpkg を選択",
+                                fontSize = 12.sp,
+                                color = Color.Gray,
+                                modifier = Modifier.align(Alignment.Center)
+                            )
+                        } else {
+                            PolygonPreview(
+                                points = points,
+                                zoomScale = scale,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(6.dp)
+                                    .graphicsLayer(
+                                        scaleX = scale,
+                                        scaleY = scale,
+                                        translationX = panOffset.x,
+                                        translationY = panOffset.y
+                                    )
+                            )
+                            if (scale != 1f || panOffset != Offset.Zero) {
+                                Text(
+                                    text = "リセット ${String.format(Locale.JAPAN, "%.1f", scale)}x",
+                                    fontSize = 10.sp,
+                                    color = Color(0xFF1B4332),
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(4.dp)
+                                        .background(Color(0xE6FFFFFF), RoundedCornerShape(4.dp))
+                                        .clickable {
+                                            scale = 1f
+                                            panOffset = Offset.Zero
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                }
 
-        // 5行目: 測点一覧
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1.15f)
-                .background(Color.White, RoundedCornerShape(8.dp))
-        ) {
-            itemsIndexed(points) { idx, pt ->
+                // 手動上下リサイズ用スプリッター
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(dividerHeight)
+                        .pointerInput(usableHeight) {
+                            detectVerticalDragGestures { change, dragAmount ->
+                                change.consume()
+                                val totalPx = max(1f, usableHeight.toPx())
+                                splitRatio = (splitRatio + dragAmount / totalPx).coerceIn(0.20f, 0.82f)
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .background(Color(0xFFE5E7EB), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                    ) {
+                        Text("▲", fontSize = 8.sp, color = Color(0xFF4B5563))
+                        Box(
+                            modifier = Modifier
+                                .width(36.dp)
+                                .height(3.dp)
+                                .background(Color(0xFF6B7280), RoundedCornerShape(2.dp))
+                        )
+                        Text("▼", fontSize = 8.sp, color = Color(0xFF4B5563))
+                    }
+                }
+
+                // 測点一覧ヘッダ
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
-                            points = points.toMutableList().apply {
-                                this[idx] = pt.copy(excluded = !pt.excluded)
-                            }
-                        }
-                        .padding(start = 2.dp, end = 2.dp, top = 1.dp, bottom = 1.dp),
+                        .padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Checkbox(
-                        checked = !pt.excluded,
-                        onCheckedChange = { checked ->
-                            points = points.toMutableList().apply {
-                                this[idx] = pt.copy(excluded = !checked)
-                            }
-                        },
-                        modifier = Modifier.size(32.dp)
+                    Text(
+                        "測点一覧（タップ除外 / 有効 ${result.activeCount}/${points.size}）",
+                        fontSize = 10.sp,
+                        color = Color(0xFF374151),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(start = 2.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = "${pt.index}.${pt.name}",
-                                fontSize = 12.sp,
-                                color = if (pt.excluded) Color(0xFF9CA3AF) else Color(0xFF111827),
-                                fontWeight = if (pt.excluded) FontWeight.Normal else FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (pt.isDuplicateName) {
-                                Text(
-                                    "重複",
-                                    fontSize = 9.sp,
-                                    color = Color(0xFFB91C1C),
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            if (pt.excluded) {
-                                Text(
-                                    "除外",
-                                    fontSize = 9.sp,
-                                    color = Color(0xFFD97706),
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val fixColor = when {
-                                pt.fixType.contains("DGPS", ignoreCase = true) -> Color(0xFF1B4332)
-                                pt.fixType.contains("3D", ignoreCase = true) -> Color(0xFFB91C1C)
-                                pt.fixType.contains("FLOAT", ignoreCase = true) -> Color(0xFFD97706)
-                                pt.fixType.contains("FIX", ignoreCase = true) -> Color(0xFF1B4332)
-                                else -> Color(0xFF888888)
-                            }
-                            Text(
-                                text = pt.fixType,
-                                fontSize = 10.sp,
-                                color = fixColor,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = pt.timeLabel,
-                                fontSize = 10.sp,
-                                color = Color(0xFF6B7280),
-                                maxLines = 1
-                            )
-                        }
-                    }
+                    Text(
+                        "DGPS:緑 3D:赤",
+                        fontSize = 9.sp,
+                        color = Color(0xFF6B7280),
+                        maxLines = 1
+                    )
+                }
 
-                    Box(
-                        modifier = Modifier
-                            .size(width = 36.dp, height = 38.dp)
-                            .clickable(enabled = idx > 0) {
-                                val list = points.toMutableList()
-                                val tmp = list[idx - 1]
-                                list[idx - 1] = list[idx]
-                                list[idx] = tmp
-                                points = list.mapIndexed { i, p -> p.copy(index = i + 1) }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "↑",
-                            fontSize = 16.sp,
-                            color = if (idx > 0) Color(0xFF1B4332) else Color(0xFFD1D5DB),
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(width = 36.dp, height = 38.dp)
-                            .clickable(enabled = idx < points.lastIndex) {
-                                val list = points.toMutableList()
-                                val tmp = list[idx + 1]
-                                list[idx + 1] = list[idx]
-                                list[idx] = tmp
-                                points = list.mapIndexed { i, p -> p.copy(index = i + 1) }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "↓",
-                            fontSize = 16.sp,
-                            color = if (idx < points.lastIndex) Color(0xFF1B4332) else Color(0xFFD1D5DB),
-                            fontWeight = FontWeight.Bold
-                        )
+                Spacer(modifier = Modifier.height(2.dp))
+
+                // 測点一覧
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height((listHeight - 18.dp).coerceAtLeast(48.dp))
+                        .background(Color.White, RoundedCornerShape(8.dp))
+                ) {
+                    itemsIndexed(points) { idx, pt ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    points = points.toMutableList().apply {
+                                        this[idx] = pt.copy(excluded = !pt.excluded)
+                                    }
+                                }
+                                .padding(start = 2.dp, end = 2.dp, top = 1.dp, bottom = 1.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = !pt.excluded,
+                                onCheckedChange = { checked ->
+                                    points = points.toMutableList().apply {
+                                        this[idx] = pt.copy(excluded = !checked)
+                                    }
+                                },
+                                modifier = Modifier.size(32.dp)
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(start = 2.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "${pt.index}.${pt.name}",
+                                        fontSize = 12.sp,
+                                        color = if (pt.excluded) Color(0xFF9CA3AF) else Color(0xFF111827),
+                                        fontWeight = if (pt.excluded) FontWeight.Normal else FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (pt.isDuplicateName) {
+                                        Text(
+                                            "重複",
+                                            fontSize = 9.sp,
+                                            color = Color(0xFFB91C1C),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    if (pt.excluded) {
+                                        Text(
+                                            "除外",
+                                            fontSize = 9.sp,
+                                            color = Color(0xFFD97706),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    val fixColor = when {
+                                        pt.fixType.contains("DGPS", ignoreCase = true) -> Color(0xFF1B4332)
+                                        pt.fixType.contains("3D", ignoreCase = true) -> Color(0xFFB91C1C)
+                                        pt.fixType.contains("FLOAT", ignoreCase = true) -> Color(0xFFD97706)
+                                        pt.fixType.contains("FIX", ignoreCase = true) -> Color(0xFF1B4332)
+                                        else -> Color(0xFF888888)
+                                    }
+                                    Text(
+                                        text = pt.fixType,
+                                        fontSize = 10.sp,
+                                        color = fixColor,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = pt.timeLabel,
+                                        fontSize = 10.sp,
+                                        color = Color(0xFF6B7280),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 36.dp, height = 38.dp)
+                                    .clickable(enabled = idx > 0) {
+                                        val list = points.toMutableList()
+                                        val tmp = list[idx - 1]
+                                        list[idx - 1] = list[idx]
+                                        list[idx] = tmp
+                                        points = list.mapIndexed { i, p -> p.copy(index = i + 1) }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "↑",
+                                    fontSize = 16.sp,
+                                    color = if (idx > 0) Color(0xFF1B4332) else Color(0xFFD1D5DB),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 36.dp, height = 38.dp)
+                                    .clickable(enabled = idx < points.lastIndex) {
+                                        val list = points.toMutableList()
+                                        val tmp = list[idx + 1]
+                                        list[idx + 1] = list[idx]
+                                        list[idx] = tmp
+                                        points = list.mapIndexed { i, p -> p.copy(index = i + 1) }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "↓",
+                                    fontSize = 16.sp,
+                                    color = if (idx < points.lastIndex) Color(0xFF1B4332) else Color(0xFFD1D5DB),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = Color(0xFFF3F4F6), thickness = 0.6.dp)
                     }
                 }
-                HorizontalDivider(color = Color(0xFFF3F4F6), thickness = 0.6.dp)
             }
         }
     }
@@ -602,7 +690,7 @@ private fun saveDiagramPng(context: android.content.Context, sourceName: String,
         val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.JAPAN).format(Date())
         canvas.drawText("測量確認図: $sourceName", 50f, 70f, titlePaint)
         canvas.drawText(
-            "面積: ${formatFloor(result.areaHa, 4)} ha (${formatFloor(result.areaM2, 1)} m²) / 周囲長: ${formatFloor(result.perimeterM, 1)} m",
+            "面積: ${formatFloor(result.areaHa, 4)} ha (${formatFloor(result.areaM2, 1)} m²) / 外周: ${formatFloor(result.perimeterM, 1)} m",
             50f, 120f, infoPaint
         )
         canvas.drawText("出力日時: $dateStr  (EPSG:6676)", 50f, 165f, infoPaint)
