@@ -254,7 +254,7 @@ fun WptAreaScreen() {
             fontWeight = FontWeight.Bold
         )
         LazyColumn(
-            modifier = Modifier.fillMaxWidth().height(150.dp).background(Color.White, RoundedCornerShape(8.dp))
+            modifier = Modifier.fillMaxWidth().height(165.dp).background(Color.White, RoundedCornerShape(8.dp))
         ) {
             itemsIndexed(points) { idx, pt ->
                 Row(
@@ -276,13 +276,34 @@ fun WptAreaScreen() {
                             }
                         }
                     )
-                    Text(
-                        text = "${pt.index}. ${pt.name}",
-                        modifier = Modifier.weight(1f),
-                        fontSize = 13.sp,
-                        color = if (pt.excluded) Color(0xFF999999) else Color.Black,
-                        fontWeight = if (pt.excluded) FontWeight.Normal else FontWeight.Medium
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${pt.index}. ${pt.name}",
+                            fontSize = 13.sp,
+                            color = if (pt.excluded) Color(0xFF999999) else Color.Black,
+                            fontWeight = if (pt.excluded) FontWeight.Normal else FontWeight.SemiBold
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val fixColor = when {
+                                pt.fixType.contains("DGPS", ignoreCase = true) -> Color(0xFFB91C1C)
+                                pt.fixType.contains("FLOAT", ignoreCase = true) -> Color(0xFFD97706)
+                                pt.fixType.contains("FIX", ignoreCase = true) -> Color(0xFF1B4332)
+                                pt.fixType.contains("3D", ignoreCase = true) -> Color(0xFF374151)
+                                else -> Color(0xFF888888)
+                            }
+                            Text(
+                                text = pt.fixType,
+                                fontSize = 11.sp,
+                                color = fixColor,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = pt.timeLabel,
+                                fontSize = 11.sp,
+                                color = Color(0xFF6B7280)
+                            )
+                        }
+                    }
                     if (pt.isDuplicateName) {
                         Text("重複 ", fontSize = 11.sp, color = Color(0xFFB91C1C))
                     }
