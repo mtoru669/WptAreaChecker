@@ -280,7 +280,7 @@ fun WptAreaScreen() {
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "${pt.index}.${pt.name}",
+                            text = "${pt.index}. ${pt.name}",
                             fontSize = 13.sp,
                             color = if (pt.excluded) Color(0xFF999999) else Color.Black,
                             fontWeight = if (pt.excluded) FontWeight.Normal else FontWeight.SemiBold
@@ -500,4 +500,37 @@ private fun saveDiagramPng(context: android.content.Context, sourceName: String,
             }
 
             val ptPaint = Paint().apply { color = AndroidColor.rgb(27, 67, 50); isAntiAlias = true }
-            val exPaint = Paint().apply { color = AndroidColor.rgb(217, 119, 6); strokeWidth =
+            val exPaint = Paint().apply { color = AndroidColor.rgb(217, 119, 6); strokeWidth = 5f; isAntiAlias = true }
+            val lblPaint = Paint().apply { color = AndroidColor.BLACK; textSize = 24f; isAntiAlias = true }
+
+            pts.forEach { pt ->
+                val x = px(pt)
+                val y = py(pt)
+                if (pt.excluded) {
+                    canvas.drawLine(x - 10f, y - 10f, x + 10f, y + 10f, exPaint)
+                    canvas.drawLine(x - 10f, y + 10f, x + 10f, y - 10f, exPaint)
+                    canvas.drawText("${pt.name}(除外)", x + 14f, y - 10f, lblPaint)
+                } else {
+                    canvas.drawCircle(x, y, 8f, ptPaint)
+                    canvas.drawText(pt.name, x + 12f, y - 10f, lblPaint)
+                }
+            }
+        }
+
+        val outName = "WPT_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.JAPAN).format(Date())}.png"
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, outName)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/WptArea")
+            }
+        }
+        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+        }
+        true
+    } catch (e: Exception) {
+        false
+    }
+}
