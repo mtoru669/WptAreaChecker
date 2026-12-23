@@ -18,6 +18,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -26,9 +28,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -58,7 +62,15 @@ fun WptAreaScreen() {
     var fileName by remember { mutableStateOf("未選択") }
     var sortMode by remember { mutableStateOf(SortMode.GPX_ORDER) }
     var points by remember { mutableStateOf<List<WptPoint>>(emptyList()) }
+    var scale by remember { mutableFloatStateOf(1f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
     val result = remember(points) { GeoUtils.calculate(points) }
+
+    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+        val newScale = (scale * zoomChange).coerceIn(0.5f, 8f)
+        scale = newScale
+        panOffset += panChange
+    }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -69,6 +81,8 @@ fun WptAreaScreen() {
                 context.contentResolver.openInputStream(uri)?.use { stream ->
                     points = GeoUtils.parseGpx(stream, excludeLastTwo = true, sortMode = sortMode)
                 }
+                scale = 1f
+                panOffset = Offset.Zero
                 Toast.makeText(context, "読み込み完了: ${points.size}点", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
                 Toast.makeText(context, "読込エラー: ${e.message}", Toast.LENGTH_LONG).show()
@@ -192,12 +206,43 @@ fun WptAreaScreen() {
             shape = RoundedCornerShape(10.dp),
             colors = CardDefaults.cardColors(containerColor = Color.White)
         ) {
-            if (points.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("「GPX読込」から *_wpt.gpx を選択してください", color = Color.Gray)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clipToBounds()
+                    .transformable(state = transformState)
+            ) {
+                if (points.isEmpty()) {
+                    Text(
+                        "「GPX読込」から *_wpt.gpx を選択してください",
+                        color = Color.Gray,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                } else {
+                    PolygonPreview(
+                        points = points,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(12.dp)
+                            .graphicsLayer(
+                                scaleX = scale,
+                                scaleY = scale,
+                                translationX = panOffset.x,
+                                translationY = panOffset.y
+                            )
+                    )
+                    if (scale != 1f || panOffset != Offset.Zero) {
+                        TextButton(
+                            onClick = {
+                                scale = 1f
+                                panOffset = Offset.Zero
+                            },
+                            modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)
+                        ) {
+                            Text("リセット (${String.format(Locale.JAPAN, "%.1f", scale)}x)", fontSize = 11.sp)
+                        }
+                    }
                 }
-            } else {
-                PolygonPreview(points = points, modifier = Modifier.fillMaxSize().padding(12.dp))
             }
         }
 
