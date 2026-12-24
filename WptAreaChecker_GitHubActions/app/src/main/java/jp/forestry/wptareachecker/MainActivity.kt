@@ -205,7 +205,6 @@ private fun mergeGpxRecords(points: List<WptPoint>, rawWpts: List<RawGpxWpt>): L
     val used = BooleanArray(rawWpts.size)
 
     return points.mapIndexed { idx, pt ->
-        // 1. 緯度経度が一致（または極めて近い）未割当レコードを優先
         var matchIdx = -1
         if (pt.lat != 0.0 || pt.lon != 0.0) {
             var bestScore = Double.MAX_VALUE
@@ -223,15 +222,12 @@ private fun mergeGpxRecords(points: List<WptPoint>, rawWpts: List<RawGpxWpt>): L
                 }
             }
         }
-        // 2. 座標で取れなければ originalOrder 一致の未割当レコード
         if (matchIdx < 0) {
             matchIdx = rawWpts.indexOfFirst { !used[it.seq - 1] && it.seq == pt.originalOrder }
         }
-        // 3. それでも無ければ同名の未割当レコード
         if (matchIdx < 0) {
             matchIdx = rawWpts.indexOfFirst { !used[it.seq - 1] && it.name == pt.name }
         }
-        // 4. 最終フォールバックは同インデックスの未割当
         if (matchIdx < 0 && idx < rawWpts.size && !used[idx]) {
             matchIdx = idx
         }
@@ -263,6 +259,7 @@ fun WptAreaScreen() {
     var scale by remember { mutableStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     var splitRatio by remember { mutableStateOf(0.55f) }
+    var showBuffer3m by remember { mutableStateOf(true) }
     val result = remember(points) { GeoUtils.calculate(points) }
 
     val activePoints = remember(points) { points.filter { !it.excluded } }
@@ -527,6 +524,7 @@ fun WptAreaScreen() {
                             PolygonPreview(
                                 points = points,
                                 zoomScale = scale,
+                                showBuffer3m = showBuffer3m,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(6.dp)
@@ -590,7 +588,7 @@ fun WptAreaScreen() {
                     }
                 }
 
-                // 測点一覧ヘッダ
+                // 測点一覧ヘッダ + 3mバッファ有効/解除チェック
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -604,8 +602,33 @@ fun WptAreaScreen() {
                         color = Color(0xFF374151),
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .background(
+                                if (showBuffer3m) Color(0xFFE6F4EA) else Color(0xFFF3F4F6),
+                                RoundedCornerShape(6.dp)
+                            )
+                            .clickable { showBuffer3m = !showBuffer3m }
+                            .padding(end = 6.dp)
+                    ) {
+                        Checkbox(
+                            checked = showBuffer3m,
+                            onCheckedChange = { showBuffer3m = it },
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Text(
+                            "3m円",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (showBuffer3m) Color(0xFF1B4332) else Color(0xFF6B7280),
+                            maxLines = 1
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         "DGPS:緑 3D:赤",
                         fontSize = 9.sp,
@@ -778,7 +801,12 @@ private fun CompactSortToggle(
 }
 
 @Composable
-fun PolygonPreview(points: List<WptPoint>, zoomScale: Float = 1f, modifier: Modifier = Modifier) {
+fun PolygonPreview(
+    points: List<WptPoint>,
+    zoomScale: Float = 1f,
+    showBuffer3m: Boolean = false,
+    modifier: Modifier = Modifier
+) {
     Canvas(modifier = modifier) {
         val xs = points.map { it.y }
         val ys = points.map { it.x }
@@ -811,6 +839,27 @@ fun PolygonPreview(points: List<WptPoint>, zoomScale: Float = 1f, modifier: Modi
         val labelOffsetY = (7f * invZoom).coerceAtLeast(3f)
 
         val active = points.filter { !it.excluded }
+
+        // 有効測点の 3m バッファ円（EPSG:6676 メートル基準）
+        if (showBuffer3m && active.isNotEmpty()) {
+            val radius3mPx = (3.0 * baseScale).toFloat().coerceAtLeast(2f)
+            val ringStroke = (2.0f * invZoom).coerceAtLeast(0.8f)
+            active.forEach { pt ->
+                val center = toScreen(pt)
+                drawCircle(
+                    color = Color(0x221D4ED8),
+                    radius = radius3mPx,
+                    center = center
+                )
+                drawCircle(
+                    color = Color(0xAA1D4ED8),
+                    radius = radius3mPx,
+                    center = center,
+                    style = Stroke(width = ringStroke)
+                )
+            }
+        }
+
         val drawTargets = if (active.size >= 3) active else points
         if (drawTargets.size >= 2) {
             val path = androidx.compose.ui.graphics.Path().apply {
