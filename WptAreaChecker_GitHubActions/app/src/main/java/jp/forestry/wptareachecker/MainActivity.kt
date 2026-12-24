@@ -1,6 +1,8 @@
 package jp.forestry.wptareachecker
 
 import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
@@ -249,10 +251,34 @@ private fun mergeGpxRecords(points: List<WptPoint>, rawWpts: List<RawGpxWpt>): L
     }
 }
 
+private fun loadSurveyPoints(
+    context: Context,
+    uri: Uri,
+    displayName: String,
+    sortMode: SortMode
+): List<WptPoint> {
+    return if (displayName.endsWith(".gpkg", ignoreCase = true)) {
+        GpkgManager.importPoints(context, uri, sortMode).map {
+            it.copy(timeLabel = formatDateTimeLabel(it.timeLabel))
+        }
+    } else {
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: ByteArray(0)
+        val parsed = ByteArrayInputStream(bytes).use { stream ->
+            GeoUtils.parseGpx(stream, excludeLastTwo = true, sortMode = sortMode)
+        }
+        val rawWpts = ByteArrayInputStream(bytes).use { stream ->
+            runCatching { extractGpxWpts(stream) }.getOrDefault(emptyList())
+        }
+        mergeGpxRecords(parsed, rawWpts)
+    }
+}
+
 @Composable
 fun WptAreaScreen() {
     val context = LocalContext.current
     var fileName by remember { mutableStateOf("未選択") }
+    var lastLoadedUri by remember { mutableStateOf<Uri?>(null) }
     var lastExportBaseName by remember { mutableStateOf("points_6676") }
     var sortMode by remember { mutableStateOf(SortMode.GPX_ORDER) }
     var points by remember { mutableStateOf<List<WptPoint>>(emptyList()) }
@@ -283,6 +309,21 @@ fun WptAreaScreen() {
         panOffset += panChange
     }
 
+    fun reloadCurrentUri() {
+        val uri = lastLoadedUri ?: return
+        try {
+            val displayName = queryDisplayName(context, uri) ?: fileName.ifBlank { "survey_wpt.gpx" }
+            fileName = displayName
+            lastExportBaseName = displayName.substringBeforeLast('.') + "_6676"
+            points = loadSurveyPoints(context, uri, displayName, sortMode)
+            scale = 1f
+            panOffset = Offset.Zero
+            Toast.makeText(context, "再読込完了: ${points.size}点", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(context, "再読込エラー: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
     val gpkgExporter = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/geopackage+sqlite3")
     ) { uri: Uri? ->
@@ -301,24 +342,17 @@ fun WptAreaScreen() {
     ) { uri: Uri? ->
         if (uri != null) {
             try {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
                 val displayName = queryDisplayName(context, uri) ?: "survey_wpt.gpx"
                 fileName = displayName
+                lastLoadedUri = uri
                 lastExportBaseName = displayName.substringBeforeLast('.') + "_6676"
-                points = if (displayName.endsWith(".gpkg", ignoreCase = true)) {
-                    GpkgManager.importPoints(context, uri, sortMode).map {
-                        it.copy(timeLabel = formatDateTimeLabel(it.timeLabel))
-                    }
-                } else {
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: ByteArray(0)
-                    val parsed = ByteArrayInputStream(bytes).use { stream ->
-                        GeoUtils.parseGpx(stream, excludeLastTwo = true, sortMode = sortMode)
-                    }
-                    val rawWpts = ByteArrayInputStream(bytes).use { stream ->
-                        runCatching { extractGpxWpts(stream) }.getOrDefault(emptyList())
-                    }
-                    mergeGpxRecords(parsed, rawWpts)
-                }
+                points = loadSurveyPoints(context, uri, displayName, sortMode)
                 scale = 1f
                 panOffset = Offset.Zero
                 Toast.makeText(context, "読込完了: ${points.size}点", Toast.LENGTH_SHORT).show()
@@ -333,7 +367,7 @@ fun WptAreaScreen() {
             .fillMaxSize()
             .padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
-        // 1行目: ファイル名 + 読込 + GPKG出力 + 並び替え切替
+        // 1行目: ファイル名 + 読込 + 再読込 + GPKG出力 + 並び替え切替
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -349,18 +383,26 @@ fun WptAreaScreen() {
             )
             FilledTonalButton(
                 onClick = { filePicker.launch(arrayOf("*/*")) },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp),
                 modifier = Modifier.height(30.dp)
             ) {
                 Text("読込", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             }
             FilledTonalButton(
-                onClick = { gpkgExporter.launch("$lastExportBaseName.gpkg") },
-                enabled = activePoints.isNotEmpty(),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                onClick = { reloadCurrentUri() },
+                enabled = lastLoadedUri != null,
+                contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp),
                 modifier = Modifier.height(30.dp)
             ) {
-                Text("GPKG出力", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                Text("再読込", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+            FilledTonalButton(
+                onClick = { gpkgExporter.launch("$lastExportBaseName.gpkg") },
+                enabled = activePoints.isNotEmpty(),
+                contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp),
+                modifier = Modifier.height(30.dp)
+            ) {
+                Text("GPKG", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             }
             CompactSortToggle(
                 label = "GPX",
@@ -840,7 +882,6 @@ fun PolygonPreview(
 
         val active = points.filter { !it.excluded }
 
-        // 有効測点の 3m バッファ円（EPSG:6676 メートル基準）
         if (showBuffer3m && active.isNotEmpty()) {
             val radius3mPx = (3.0 * baseScale).toFloat().coerceAtLeast(2f)
             val ringStroke = (2.0f * invZoom).coerceAtLeast(0.8f)
