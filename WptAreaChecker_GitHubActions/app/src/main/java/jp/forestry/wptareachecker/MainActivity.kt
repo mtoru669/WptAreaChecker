@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.util.Xml
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -41,10 +42,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.xmlpull.v1.XmlPullParser
+import java.io.ByteArrayInputStream
+import java.io.InputStream
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.text.SimpleDateFormat
 import java.util.*
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -62,6 +67,17 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private data class RawGpxWpt(
+    val seq: Int,
+    val name: String,
+    val lat: Double?,
+    val lon: Double?,
+    val ele: Double?,
+    val time: String,
+    val cmt: String,
+    val fix: String
+)
+
 private fun formatFloor(value: Double, scale: Int): String {
     if (!value.isFinite() || value <= 0.0) {
         return if (scale <= 0) "0" else "0." + "0".repeat(scale)
@@ -71,17 +87,170 @@ private fun formatFloor(value: Double, scale: Int): String {
 }
 
 private fun formatDateTimeLabel(raw: String): String {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return ""
-    val isoMatch = Regex("""^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})""").find(trimmed)
-    if (isoMatch != null) {
-        return "${isoMatch.groupValues[1]} ${isoMatch.groupValues[2]}"
+    val normalized = raw
+        .replace('：', ':')
+        .replace('－', '-')
+        .replace('／', '/')
+        .trim()
+    if (normalized.isEmpty()) return ""
+
+    Regex("""(\d{4}-\d{2}-\d{2})[T\s]+(\d{1,2}:\d{2}(?::\d{2})?)""").find(normalized)?.let { m ->
+        return "${m.groupValues[1]} ${padTime(m.groupValues[2])}"
     }
-    val slashMatch = Regex("""^(\d{4}/\d{1,2}/\d{1,2})[T ](\d{1,2}:\d{2}(?::\d{2})?)""").find(trimmed)
-    if (slashMatch != null) {
-        return "${slashMatch.groupValues[1]} ${slashMatch.groupValues[2]}"
+    Regex("""(\d{4}/\d{1,2}/\d{1,2})[T\s]+(\d{1,2}:\d{2}(?::\d{2})?)""").find(normalized)?.let { m ->
+        return "${m.groupValues[1].replace('/', '-')} ${padTime(m.groupValues[2])}"
     }
-    return trimmed
+    Regex("""(\d{4})年(\d{1,2})月(\d{1,2})日[T\s]*(\d{1,2}:\d{2}(?::\d{2})?)?""").find(normalized)?.let { m ->
+        val y = m.groupValues[1]
+        val mo = m.groupValues[2].padStart(2, '0')
+        val d = m.groupValues[3].padStart(2, '0')
+        val t = m.groupValues[4].takeIf { it.isNotBlank() }?.let { " ${padTime(it)}" } ?: ""
+        return "$y-$mo-$d$t"
+    }
+    return normalized
+}
+
+private fun padTime(time: String): String {
+    val parts = time.split(':')
+    val h = parts.getOrNull(0)?.padStart(2, '0') ?: "00"
+    val m = parts.getOrNull(1)?.padStart(2, '0') ?: "00"
+    val s = parts.getOrNull(2)?.padStart(2, '0')
+    return if (s != null) "$h:$m:$s" else "$h:$m"
+}
+
+private fun extractGpxWpts(input: InputStream): List<RawGpxWpt> {
+    val list = mutableListOf<RawGpxWpt>()
+    val parser = Xml.newPullParser()
+    parser.setInput(input, "UTF-8")
+
+    var event = parser.eventType
+    var inWpt = false
+    var inExtensions = false
+    var currentTag: String? = null
+    var seq = 0
+    var lat: Double? = null
+    var lon: Double? = null
+    var ele: Double? = null
+    var time = ""
+    var name = ""
+    var cmt = ""
+    var fix = ""
+
+    while (event != XmlPullParser.END_DOCUMENT) {
+        when (event) {
+            XmlPullParser.START_TAG -> {
+                val tag = parser.name
+                if (tag == "wpt") {
+                    inWpt = true
+                    inExtensions = false
+                    seq++
+                    lat = parser.getAttributeValue(null, "lat")?.toDoubleOrNull()
+                    lon = parser.getAttributeValue(null, "lon")?.toDoubleOrNull()
+                    ele = null
+                    time = ""
+                    name = ""
+                    cmt = ""
+                    fix = ""
+                } else if (inWpt && tag == "extensions") {
+                    inExtensions = true
+                } else if (inWpt && !inExtensions) {
+                    currentTag = tag
+                }
+            }
+            XmlPullParser.TEXT -> {
+                if (inWpt && !inExtensions && currentTag != null) {
+                    val text = parser.text.trim()
+                    if (text.isNotEmpty()) {
+                        when (currentTag) {
+                            "ele" -> ele = text.toDoubleOrNull()
+                            "time" -> time = text
+                            "name" -> name = text
+                            "cmt" -> cmt = text
+                            "fix" -> fix = text
+                        }
+                    }
+                }
+            }
+            XmlPullParser.END_TAG -> {
+                val tag = parser.name
+                if (tag == "extensions") {
+                    inExtensions = false
+                } else if (tag == "wpt") {
+                    list.add(
+                        RawGpxWpt(
+                            seq = seq,
+                            name = name,
+                            lat = lat,
+                            lon = lon,
+                            ele = ele,
+                            time = time,
+                            cmt = cmt,
+                            fix = fix
+                        )
+                    )
+                    inWpt = false
+                    currentTag = null
+                } else if (tag == currentTag) {
+                    currentTag = null
+                }
+            }
+        }
+        event = parser.next()
+    }
+    return list
+}
+
+private fun mergeGpxRecords(points: List<WptPoint>, rawWpts: List<RawGpxWpt>): List<WptPoint> {
+    if (points.isEmpty() || rawWpts.isEmpty()) return points
+    val used = BooleanArray(rawWpts.size)
+
+    return points.mapIndexed { idx, pt ->
+        // 1. 緯度経度が一致（または極めて近い）未割当レコードを優先
+        var matchIdx = -1
+        if (pt.lat != 0.0 || pt.lon != 0.0) {
+            var bestScore = Double.MAX_VALUE
+            for (i in rawWpts.indices) {
+                if (used[i]) continue
+                val r = rawWpts[i]
+                if (r.lat != null && r.lon != null) {
+                    val dist = abs(r.lat - pt.lat) + abs(r.lon - pt.lon)
+                    val nameBonus = if (r.name == pt.name) 0.0 else 0.0005
+                    val score = dist + nameBonus
+                    if (dist < 0.00005 && score < bestScore) {
+                        bestScore = score
+                        matchIdx = i
+                    }
+                }
+            }
+        }
+        // 2. 座標で取れなければ originalOrder 一致の未割当レコード
+        if (matchIdx < 0) {
+            matchIdx = rawWpts.indexOfFirst { !used[it.seq - 1] && it.seq == pt.originalOrder }
+        }
+        // 3. それでも無ければ同名の未割当レコード
+        if (matchIdx < 0) {
+            matchIdx = rawWpts.indexOfFirst { !used[it.seq - 1] && it.name == pt.name }
+        }
+        // 4. 最終フォールバックは同インデックスの未割当
+        if (matchIdx < 0 && idx < rawWpts.size && !used[idx]) {
+            matchIdx = idx
+        }
+
+        if (matchIdx >= 0) {
+            used[matchIdx] = true
+            val r = rawWpts[matchIdx]
+            val formattedTime = formatDateTimeLabel(r.time.ifBlank { pt.timeLabel })
+            val mergedLat = if (pt.lat != 0.0) pt.lat else (r.lat ?: 0.0)
+            val mergedLon = if (pt.lon != 0.0) pt.lon else (r.lon ?: 0.0)
+            pt.copy(
+                timeLabel = formattedTime,
+                lat = mergedLat,
+                lon = mergedLon
+            )
+        } else {
+            pt.copy(timeLabel = formatDateTimeLabel(pt.timeLabel))
+        }
+    }
 }
 
 @Composable
@@ -139,11 +308,19 @@ fun WptAreaScreen() {
                 fileName = displayName
                 lastExportBaseName = displayName.substringBeforeLast('.') + "_6676"
                 points = if (displayName.endsWith(".gpkg", ignoreCase = true)) {
-                    GpkgManager.importPoints(context, uri, sortMode)
+                    GpkgManager.importPoints(context, uri, sortMode).map {
+                        it.copy(timeLabel = formatDateTimeLabel(it.timeLabel))
+                    }
                 } else {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: ByteArray(0)
+                    val parsed = ByteArrayInputStream(bytes).use { stream ->
                         GeoUtils.parseGpx(stream, excludeLastTwo = true, sortMode = sortMode)
-                    } ?: emptyList()
+                    }
+                    val rawWpts = ByteArrayInputStream(bytes).use { stream ->
+                        runCatching { extractGpxWpts(stream) }.getOrDefault(emptyList())
+                    }
+                    mergeGpxRecords(parsed, rawWpts)
                 }
                 scale = 1f
                 panOffset = Offset.Zero
