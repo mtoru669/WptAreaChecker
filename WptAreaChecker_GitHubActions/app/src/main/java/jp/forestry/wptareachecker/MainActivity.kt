@@ -70,6 +70,20 @@ private fun formatFloor(value: Double, scale: Int): String {
     return bd.toPlainString()
 }
 
+private fun formatDateTimeLabel(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    val isoMatch = Regex("""^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})""").find(trimmed)
+    if (isoMatch != null) {
+        return "${isoMatch.groupValues[1]} ${isoMatch.groupValues[2]}"
+    }
+    val slashMatch = Regex("""^(\d{4}/\d{1,2}/\d{1,2})[T ](\d{1,2}:\d{2}(?::\d{2})?)""").find(trimmed)
+    if (slashMatch != null) {
+        return "${slashMatch.groupValues[1]} ${slashMatch.groupValues[2]}"
+    }
+    return trimmed
+}
+
 @Composable
 fun WptAreaScreen() {
     val context = LocalContext.current
@@ -79,7 +93,7 @@ fun WptAreaScreen() {
     var points by remember { mutableStateOf<List<WptPoint>>(emptyList()) }
     var scale by remember { mutableStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
-    var splitRatio by remember { mutableStateOf(0.55f) } // 図面エリアの高さ比率 (0.22..0.80)
+    var splitRatio by remember { mutableStateOf(0.55f) }
     val result = remember(points) { GeoUtils.calculate(points) }
 
     val activePoints = remember(points) { points.filter { !it.excluded } }
@@ -504,10 +518,11 @@ fun WptAreaScreen() {
                                         maxLines = 1
                                     )
                                     Text(
-                                        text = pt.timeLabel,
+                                        text = formatDateTimeLabel(pt.timeLabel),
                                         fontSize = 10.sp,
                                         color = Color(0xFF6B7280),
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
